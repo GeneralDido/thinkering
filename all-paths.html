@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>All Paths</title>
+<style>
+  body {
+    margin: 0;
+    background: #0a0a0f;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    height: 100vh;
+    overflow: hidden;
+  }
+  canvas {
+    border-radius: 4px;
+  }
+  #info {
+    position: fixed;
+    bottom: 20px;
+    left: 0;
+    right: 0;
+    text-align: center;
+    color: rgba(255, 255, 255, 0.3);
+    font-family: Georgia, serif;
+    font-size: 14px;
+    font-style: italic;
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="info">click to send a new particle &mdash; it takes every path at once</div>
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+const W = canvas.width = 800;
+const H = canvas.height = 600;
+
+const startX = 80;
+const endX = W - 80;
+const startY = H / 2;
+const endY = H / 2;
+
+let simulations = [];
+
+function randomPath(steps) {
+  const points = [];
+  const dx = (endX - startX) / steps;
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const x = startX + (endX - startX) * t;
+    // Random wandering, scaled by a gaussian-ish envelope that vanishes at endpoints
+    const envelope = Math.sin(Math.PI * t);
+    const wander = (Math.random() - 0.5) * 300 * envelope;
+    const y = startY + (endY - startY) * t + wander;
+    points.push({ x, y });
+  }
+  // Force endpoints
+  points[0] = { x: startX, y: startY };
+  points[points.length - 1] = { x: endX, y: endY };
+  return points;
+}
+
+function classicalPath(steps) {
+  const points = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    points.push({
+      x: startX + (endX - startX) * t,
+      y: startY + (endY - startY) * t
+    });
+  }
+  return points;
+}
+
+function createSimulation() {
+  const numPaths = 120;
+  const steps = 60;
+  const paths = [];
+  for (let i = 0; i < numPaths; i++) {
+    paths.push({
+      points: randomPath(steps),
+      phase: Math.random() * Math.PI * 2,
+      opacity: 0
+    });
+  }
+  return {
+    paths,
+    classical: classicalPath(steps),
+    age: 0,
+    maxAge: 400,
+    classicalOpacity: 0
+  };
+}
+
+// Start with one
+simulations.push(createSimulation());
+
+canvas.addEventListener('click', () => {
+  simulations.push(createSimulation());
+});
+
+function drawPath(points, color, width) {
+  ctx.beginPath();
+  ctx.moveTo(points[0].x, points[0].y);
+  for (let i = 1; i < points.length - 2; i++) {
+    const xc = (points[i].x + points[i + 1].x) / 2;
+    const yc = (points[i].y + points[i + 1].y) / 2;
+    ctx.quadraticCurveTo(points[i].x, points[i].y, xc, yc);
+  }
+  const last = points[points.length - 1];
+  const prev = points[points.length - 2];
+  ctx.quadraticCurveTo(prev.x, prev.y, last.x, last.y);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.stroke();
+}
+
+function drawEndpoints(alpha) {
+  const r = 5;
+  const glow = `rgba(255, 255, 255, ${alpha * 0.8})`;
+  [{ x: startX, y: startY }, { x: endX, y: endY }].forEach(p => {
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+    ctx.fillStyle = glow;
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, r * 2.5, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(255, 255, 255, ${alpha * 0.1})`;
+    ctx.fill();
+  });
+}
+
+function animate() {
+  // Subtle fade — leaves traces
+  ctx.fillStyle = 'rgba(10, 10, 15, 0.15)';
+  ctx.fillRect(0, 0, W, H);
+
+  simulations = simulations.filter(sim => sim.age < sim.maxAge + 60);
+
+  for (const sim of simulations) {
+    sim.age++;
+    const t = sim.age / sim.maxAge;
+
+    // Phase 1: quantum paths appear (0 - 0.5)
+    // Phase 2: interference — paths fade, classical emerges (0.5 - 0.85)
+    // Phase 3: classical path glows, then fades (0.85 - 1.0+)
+
+    if (t < 0.6) {
+      // Draw quantum paths with shimmer
+      const appearProgress = Math.min(t / 0.15, 1);
+      const fadeStart = Math.max(0, (t - 0.35) / 0.25);
+      for (const path of sim.paths) {
+        const shimmer = 0.3 + 0.2 * Math.sin(sim.age * 0.1 + path.phase);
+        const alpha = appearProgress * shimmer * (1 - fadeStart);
+        if (alpha > 0.01) {
+          const hue = 220 + 40 * Math.sin(path.phase);
+          drawPath(path.points, `hsla(${hue}, 70%, 60%, ${alpha})`, 0.8);
+        }
+      }
+    }
+
+    // Classical path emerges
+    if (t > 0.35) {
+      const classicalT = Math.min((t - 0.35) / 0.3, 1);
+      const fadeOut = t > 0.9 ? Math.max(0, 1 - (t - 0.9) / 0.2) : 1;
+      sim.classicalOpacity = classicalT * fadeOut;
+      if (sim.classicalOpacity > 0.01) {
+        // Glow layer
+        drawPath(sim.classical, `rgba(255, 220, 150, ${sim.classicalOpacity * 0.15})`, 8);
+        drawPath(sim.classical, `rgba(255, 220, 150, ${sim.classicalOpacity * 0.3})`, 3);
+        // Core
+        drawPath(sim.classical, `rgba(255, 240, 200, ${sim.classicalOpacity * 0.9})`, 1.2);
+      }
+    }
+
+    // Endpoints
+    const endpointAlpha = t < 0.1 ? t / 0.1 : t > 0.9 ? Math.max(0, 1 - (t - 0.9) / 0.15) : 1;
+    if (endpointAlpha > 0) {
+      drawEndpoints(endpointAlpha);
+    }
+  }
+
+  requestAnimationFrame(animate);
+}
+
+animate();
+
+// Auto-spawn occasionally
+setInterval(() => {
+  if (simulations.length < 3) {
+    simulations.push(createSimulation());
+  }
+}, 6000);
+</script>
+</body>
+</html>

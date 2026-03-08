@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Distributed Mind</title>
+<style>
+  body {
+    margin: 0;
+    background: #06080e;
+    overflow: hidden;
+    cursor: crosshair;
+  }
+  canvas { display: block; }
+  #info {
+    position: fixed;
+    bottom: 16px;
+    left: 0; right: 0;
+    text-align: center;
+    color: rgba(255,255,255,0.25);
+    font-family: Georgia, serif;
+    font-size: 13px;
+    font-style: italic;
+    pointer-events: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="info">move to guide &mdash; click to scatter &mdash; each arm thinks for itself</div>
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+let W, H;
+
+function resize() {
+  W = canvas.width = window.innerWidth;
+  H = canvas.height = window.innerHeight;
+}
+resize();
+window.addEventListener('resize', resize);
+
+// The "brain" — a loose attractor that follows the mouse lazily
+const brain = { x: W / 2, y: H / 2, tx: W / 2, ty: H / 2 };
+let mouseActive = false;
+let scatterForce = 0;
+
+canvas.addEventListener('mousemove', e => {
+  brain.tx = e.clientX;
+  brain.ty = e.clientY;
+  mouseActive = true;
+});
+
+canvas.addEventListener('mouseleave', () => {
+  mouseActive = false;
+});
+
+canvas.addEventListener('click', () => {
+  scatterForce = 1;
+});
+
+// Each arm is a chain of segments with local intelligence
+class Arm {
+  constructor(index, numSegments) {
+    this.index = index;
+    this.numSegments = numSegments;
+    this.baseAngle = (index / 8) * Math.PI * 2;
+    this.hue = 200 + index * 18;
+
+    this.segments = [];
+    for (let i = 0; i < numSegments; i++) {
+      this.segments.push({
+        x: W / 2 + Math.cos(this.baseAngle) * i * 8,
+        y: H / 2 + Math.sin(this.baseAngle) * i * 8,
+        vx: 0, vy: 0,
+        // Each segment has its own "curiosity" — local wandering
+        curiosityPhase: Math.random() * Math.PI * 2,
+        curiositySpeed: 0.008 + Math.random() * 0.015,
+        curiosityRadius: 0.3 + Math.random() * 0.5
+      });
+    }
+
+    // Arm-level state: each arm has its own "interest" direction
+    this.interest = this.baseAngle;
+    this.interestTimer = Math.random() * 200;
+    this.interestDuration = 150 + Math.random() * 250;
+    this.autonomy = 0.3 + Math.random() * 0.4; // how much this arm ignores the brain
+  }
+
+  update(time) {
+    // Arm decides its own interest direction periodically
+    this.interestTimer++;
+    if (this.interestTimer > this.interestDuration) {
+      this.interestTimer = 0;
+      this.interestDuration = 150 + Math.random() * 250;
+      this.interest = Math.random() * Math.PI * 2;
+      this.autonomy = 0.2 + Math.random() * 0.5;
+    }
+
+    const base = this.segments[0];
+
+    // Base follows the brain closely
+    const dbx = brain.x - base.x;
+    const dby = brain.y - base.y;
+    base.vx += dbx * 0.03;
+    base.vy += dby * 0.03;
+    base.vx *= 0.85;
+    base.vy *= 0.85;
+    base.x += base.vx;
+    base.y += base.vy;
+
+    // Each subsequent segment: local rules only
+    for (let i = 1; i < this.numSegments; i++) {
+      const seg = this.segments[i];
+      const prev = this.segments[i - 1];
+      const t = i / this.numSegments; // 0 at base, 1 at tip
+
+      // 1. Follow previous segment (chain constraint)
+      const dx = prev.x - seg.x;
+      const dy = prev.y - seg.y;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      const targetDist = 6 + t * 3;
+      if (dist > targetDist) {
+        const pull = (dist - targetDist) * 0.15;
+        seg.vx += (dx / dist) * pull;
+        seg.vy += (dy / dist) * pull;
+      }
+
+      // 2. Local curiosity — each segment wanders on its own
+      seg.curiosityPhase += seg.curiositySpeed;
+      const curiosityStrength = seg.curiosityRadius * t * 2;
+      seg.vx += Math.cos(seg.curiosityPhase) * curiosityStrength;
+      seg.vy += Math.sin(seg.curiosityPhase * 1.3 + i) * curiosityStrength;
+
+      // 3. Arm-level interest — the arm's own "intention", stronger at tip
+      const armPull = t * this.autonomy * 0.4;
+      seg.vx += Math.cos(this.interest) * armPull;
+      seg.vy += Math.sin(this.interest) * armPull;
+
+      // 4. Brain suggestion — weakens toward tip (brain sets direction, doesn't micromanage)
+      if (mouseActive) {
+        const brainInfluence = (1 - t) * (1 - this.autonomy) * 0.08;
+        seg.vx += (brain.x - seg.x) * brainInfluence * 0.01;
+        seg.vy += (brain.y - seg.y) * brainInfluence * 0.01;
+      }
+
+      // 5. Scatter on click
+      if (scatterForce > 0) {
+        const scatterAngle = Math.atan2(seg.y - brain.y, seg.x - brain.x) + (Math.random() - 0.5) * 0.5;
+        seg.vx += Math.cos(scatterAngle) * scatterForce * 8 * t;
+        seg.vy += Math.sin(scatterAngle) * scatterForce * 8 * t;
+      }
+
+      // 6. Avoid other arms' segments (local repulsion — "proprioception")
+      // (handled in main loop for cross-arm interaction)
+
+      // Damping
+      seg.vx *= 0.88;
+      seg.vy *= 0.88;
+      seg.x += seg.vx;
+      seg.y += seg.vy;
+    }
+  }
+
+  draw(time) {
+    const segments = this.segments;
+
+    // Draw arm as a tapered, glowing path
+    for (let layer = 2; layer >= 0; layer--) {
+      ctx.beginPath();
+      ctx.moveTo(segments[0].x, segments[0].y);
+
+      for (let i = 1; i < segments.length - 1; i++) {
+        const xc = (segments[i].x + segments[i + 1].x) / 2;
+        const yc = (segments[i].y + segments[i + 1].y) / 2;
+        ctx.quadraticCurveTo(segments[i].x, segments[i].y, xc, yc);
+      }
+
+      const last = segments[segments.length - 1];
+      ctx.lineTo(last.x, last.y);
+
+      const widths = [8, 3, 1.2];
+      const alphas = [0.06, 0.2, 0.6];
+      const lightness = [50, 55, 65];
+
+      ctx.strokeStyle = `hsla(${this.hue}, 60%, ${lightness[layer]}%, ${alphas[layer]})`;
+      ctx.lineWidth = widths[layer];
+      ctx.lineCap = 'round';
+      ctx.stroke();
+    }
+
+    // Suckers — small dots along the arm, each slightly pulsing (they sense independently)
+    for (let i = 2; i < segments.length; i += 2) {
+      const seg = segments[i];
+      const t = i / segments.length;
+      const pulse = 0.5 + 0.5 * Math.sin(time * 0.003 + seg.curiosityPhase);
+      const r = (1.5 + t * 1.5) * (0.7 + pulse * 0.3);
+      ctx.beginPath();
+      ctx.arc(seg.x, seg.y, r, 0, Math.PI * 2);
+      ctx.fillStyle = `hsla(${this.hue + 20}, 50%, 70%, ${0.15 + pulse * 0.15})`;
+      ctx.fill();
+    }
+
+    // Tip — slightly brighter, the most autonomous point
+    const tip = segments[segments.length - 1];
+    const tipPulse = 0.5 + 0.5 * Math.sin(time * 0.005 + this.index);
+    ctx.beginPath();
+    ctx.arc(tip.x, tip.y, 3 + tipPulse, 0, Math.PI * 2);
+    ctx.fillStyle = `hsla(${this.hue}, 70%, 75%, ${0.4 + tipPulse * 0.3})`;
+    ctx.fill();
+  }
+}
+
+// Create 8 arms
+const arms = [];
+for (let i = 0; i < 8; i++) {
+  arms.push(new Arm(i, 30));
+}
+
+// Cross-arm repulsion
+function applyRepulsion() {
+  for (let a = 0; a < arms.length; a++) {
+    for (let b = a + 1; b < arms.length; b++) {
+      // Only check every 3rd segment for performance
+      for (let i = 5; i < arms[a].numSegments; i += 3) {
+        for (let j = 5; j < arms[b].numSegments; j += 3) {
+          const sa = arms[a].segments[i];
+          const sb = arms[b].segments[j];
+          const dx = sa.x - sb.x;
+          const dy = sa.y - sb.y;
+          const distSq = dx * dx + dy * dy;
+          if (distSq < 400 && distSq > 0.1) {
+            const dist = Math.sqrt(distSq);
+            const force = (20 - dist) * 0.02;
+            const fx = (dx / dist) * force;
+            const fy = (dy / dist) * force;
+            sa.vx += fx;
+            sa.vy += fy;
+            sb.vx -= fx;
+            sb.vy -= fy;
+          }
+        }
+      }
+    }
+  }
+}
+
+// Idle brain wander
+let brainWanderAngle = 0;
+let brainWanderSpeed = 0.003;
+
+function animate(time) {
+  // Very slow fade — leaves ghostly trails
+  ctx.fillStyle = 'rgba(6, 8, 14, 0.12)';
+  ctx.fillRect(0, 0, W, H);
+
+  // Brain wanders on its own when mouse is inactive
+  if (!mouseActive) {
+    brainWanderAngle += brainWanderSpeed + Math.sin(time * 0.0003) * 0.002;
+    const wanderR = Math.min(W, H) * 0.2;
+    brain.tx = W / 2 + Math.cos(brainWanderAngle) * wanderR;
+    brain.ty = H / 2 + Math.sin(brainWanderAngle * 0.7) * wanderR * 0.6;
+  }
+
+  // Brain follows target lazily
+  brain.x += (brain.tx - brain.x) * 0.03;
+  brain.y += (brain.ty - brain.y) * 0.03;
+
+  // Update and draw
+  applyRepulsion();
+  for (const arm of arms) {
+    arm.update(time);
+  }
+
+  // Draw arms
+  for (const arm of arms) {
+    arm.draw(time);
+  }
+
+  // Draw brain — small, subtle (it's not the star of the show)
+  const brainPulse = 0.5 + 0.5 * Math.sin(time * 0.002);
+  ctx.beginPath();
+  ctx.arc(brain.x, brain.y, 6 + brainPulse * 2, 0, Math.PI * 2);
+  ctx.fillStyle = `rgba(180, 200, 255, ${0.1 + brainPulse * 0.08})`;
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(brain.x, brain.y, 3, 0, Math.PI * 2);
+  ctx.fillStyle = `rgba(200, 220, 255, 0.4)`;
+  ctx.fill();
+
+  scatterForce *= 0.9;
+
+  requestAnimationFrame(animate);
+}
+
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>
